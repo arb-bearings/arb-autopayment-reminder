@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
 import { hashPassword, requireUser, verifyPassword } from "@/lib/auth";
-import { readDatabase, updateDatabase } from "@/lib/storage";
+import { readPageDatabase, updateDatabase } from "@/lib/storage";
 import type { OperationPasswordKey, User } from "@/lib/types";
 
 export const operationPasswordLabels: Record<OperationPasswordKey, string> = {
@@ -55,7 +55,7 @@ export async function verifyOperationPasswordForUser(
   key: OperationPasswordKey,
   password: string
 ) {
-  const database = await readDatabase();
+  const database = await readPageDatabase(["operationPasswords"]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const configured = database.operationPasswords.find(
     (entry) => entry.ownerId === workspace.configOwnerId && entry.key === key

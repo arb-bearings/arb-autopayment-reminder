@@ -145,7 +145,7 @@ export function SendQueueButton({
             totalFailed > 0 ? `, ${totalFailed} failed` : ""
           }.`
         );
-        window.location.href = `/dashboard/dues?message=${msg}`;
+        window.location.href = `/dashboard/reminder-status?message=${msg}`;
       }, 2000);
     } else {
       // Fatal error — let user dismiss after 5 seconds

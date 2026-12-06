@@ -1166,6 +1166,10 @@ button:disabled {
   pointer-events: none;
 }
 
+.dashboard-content-shell.is-loading .admin-tabs-nav {
+  pointer-events: auto;
+}
+
 .route-loading-overlay {
   position: absolute;
   top: 0.7rem;
@@ -1291,6 +1295,58 @@ button:disabled {
   display: grid;
   gap: 0.5rem;
   padding: 0.8rem;
+}
+
+.reminder-status-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.55rem;
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 0.9rem;
+  background: #f8fafc;
+}
+
+.reminder-status-tabs .admin-tab-link {
+  width: auto;
+  min-height: 2.5rem;
+  padding: 0.55rem 0.8rem;
+  white-space: nowrap;
+}
+
+.reminder-filter-panel {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 0.9rem;
+  padding: 0.75rem 1rem;
+  background: #fff;
+}
+
+.reminder-filter-panel > summary,
+.dues-review-summary {
+  cursor: pointer;
+  font-weight: 800;
+  color: var(--navy-900, #172554);
+}
+
+.reminder-filter-form {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(200px, 0.7fr) auto auto;
+  align-items: end;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.reminder-filter-form .field { min-width: 0; }
+.reminder-filter-form .button { white-space: nowrap; }
+.dues-review-summary { list-style: none; display: flex; flex-direction: column; gap: 0.35rem; }
+.dues-review-summary::-webkit-details-marker { display: none; }
+.dues-review-summary::after { content: "Expand ▾"; color: var(--muted); font-size: 0.85rem; }
+.dues-review-details[open] > .dues-review-summary::after { content: "Collapse ▴"; }
+.dues-review-content { margin-top: 1rem; }
+
+@media (max-width: 760px) {
+  .reminder-filter-form { grid-template-columns: 1fr; }
+  .reminder-status-tabs .admin-tab-link { flex: 1 1 auto; justify-content: center; }
 }
 
 .admin-tab-link {

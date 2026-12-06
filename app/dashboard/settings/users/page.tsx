@@ -3,7 +3,7 @@ import { DashboardShell } from "@/components/dashboard-shell";
 import { TableSearch } from "@/components/table-search";
 import { requireSuperAdminUser } from "@/lib/access-control";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 
 export default async function UserManagementPage({
   searchParams
@@ -11,7 +11,7 @@ export default async function UserManagementPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireSuperAdminUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase([]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
 
   return (

@@ -54,6 +54,8 @@ export type MasterContact = {
   salespersonId: string;
   salespersonName: string;
   salespersonEmail: string;
+  executiveName?: string;
+  executiveEmail?: string;
   backOfficeEmail?: string;
   areaManagerCode?: string;
   areaManagerName?: string;

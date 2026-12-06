@@ -3,7 +3,7 @@ import { ProtectedSubmitButton } from "@/components/protected-submit-button";
 import { TableSearch } from "@/components/table-search";
 import { requireAdminUser } from "@/lib/auth";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 
 export default async function ManagersPage({
   searchParams
@@ -11,7 +11,7 @@ export default async function ManagersPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireAdminUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["salespersons","masterContacts"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
 
   const managers = database.salespersons.filter(

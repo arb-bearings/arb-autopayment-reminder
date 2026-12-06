@@ -11,8 +11,7 @@ import { findMatchingMasterContact } from "@/lib/contact-matching";
 import { GroupedDuesTable } from "@/components/grouped-dues-table";
 import { canDispatchReminders } from "@/lib/access-control";
 import { isAdminUser, requireUser } from "@/lib/auth";
-import { readDatabase } from "@/lib/storage";
-import { ensureStoredDueWorkbook } from "@/lib/workbook-sync";
+import { readPageDatabase } from "@/lib/storage";
 import { formatCurrency, formatDate, formatElapsedDaysTag } from "@/lib/utils";
 import { ReminderQueueTableDues } from "@/components/reminder-queue-table-dues";
 import { TodayGenerationSummary } from "@/components/today-generation-summary";
@@ -24,7 +23,7 @@ export default async function DuesPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["dueRecords","masterContacts","reminderRules","reminderLogs"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const isAdmin = isAdminUser(user);
   const statusFilter =
@@ -59,9 +58,6 @@ export default async function DuesPage({
 
 
 
-  if (dueRecords.length > 0) {
-    await ensureStoredDueWorkbook(workspace.workspaceId, user.companyName);
-  }
 
   return (
     <DashboardShell
@@ -192,6 +188,12 @@ export default async function DuesPage({
         </article>
 
         <article id="dues-review" className="glass-panel rule-span">
+          <details className="dues-review-details">
+          <summary className="dues-review-summary">
+            <span>Review dues and dispatch selected records</span>
+            <small>{dueRecords.length} shared records active · expand to select invoices</small>
+          </summary>
+          <div className="dues-review-content">
           <div className="section-heading">
             <h2>Review dues and dispatch selected records</h2>
             <p>
@@ -259,6 +261,8 @@ export default async function DuesPage({
               canDispatch={false}
             />
           )}
+          </div>
+          </details>
         </article>
 
 

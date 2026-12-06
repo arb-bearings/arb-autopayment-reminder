@@ -3,7 +3,7 @@ import { ProtectedSubmitButton } from "@/components/protected-submit-button";
 import { PasswordInput } from "@/components/password-input";
 import { operationPasswordLabels, requireSuperAdminUser } from "@/lib/access-control";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 import type { OperationPasswordKey } from "@/lib/types";
 
 export default async function PasswordManagementPage({
@@ -12,7 +12,7 @@ export default async function PasswordManagementPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireSuperAdminUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["operationPasswords"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const configured = new Set(
     database.operationPasswords

@@ -1102,6 +1102,24 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
           });
       }
 
+      // CC executives assigned to the same manager's dealers in the uploaded master sheet.
+      const assignedDealerCodesForExecutive = new Set(
+        records.map((d) => (d.dealerCode || d.customerCode || "").trim().toLowerCase()).filter(Boolean)
+      );
+      for (const contact of filterSharedCompanyRecords(database.masterContacts, workspace.sharedOwnerIds)) {
+        const dealerCode = (contact.dealerCode || contact.customerCode || "").trim().toLowerCase();
+        const managerMatches =
+          (dealerCode && assignedDealerCodesForExecutive.has(dealerCode)) ||
+          Boolean(contact.salespersonId && [spData.id, spData.employeeId].includes(contact.salespersonId)) ||
+          Boolean(contact.salespersonName && contact.salespersonName.trim().toLowerCase() === spData.name.trim().toLowerCase());
+        const executiveEmail = (contact.executiveEmail || "").trim();
+        if (managerMatches && executiveEmail) {
+          executiveEmail.split(/[,;]/).map((address) => address.trim().toLowerCase())
+            .filter((address) => address.includes("@") && address !== email.toLowerCase())
+            .forEach((address) => ccSet.add(address));
+        }
+      }
+
       const ccList = ccSet.size > 0 ? Array.from(ccSet) : undefined;
 
       const result = await sendReportEmail(

@@ -4,7 +4,7 @@ import { TableSearch } from "@/components/table-search";
 import { canAccessReports } from "@/lib/access-control";
 import { requireUser } from "@/lib/auth";
 import { filterSharedCompanyRecords, getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 import { formatCurrency } from "@/lib/utils";
 import { redirect } from "next/navigation";
 
@@ -17,7 +17,7 @@ export default async function ReportsPage({
   if (!canAccessReports(user)) {
     redirect("/dashboard?error=Report%20access%20denied.");
   }
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["dueRecords","reminderLogs"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const dues = filterSharedCompanyRecords(database.dueRecords, workspace.sharedOwnerIds);
   const logs = filterSharedCompanyRecords(database.reminderLogs, workspace.sharedOwnerIds);

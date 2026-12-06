@@ -3,7 +3,7 @@ import { ProtectedSubmitButton } from "@/components/protected-submit-button";
 import { requireAdminUser } from "@/lib/auth";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
 import { resolveDispatchSettings } from "@/lib/dispatch-settings";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 
 export default async function EmailConfigurationPage({
   searchParams
@@ -11,7 +11,7 @@ export default async function EmailConfigurationPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireAdminUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["dispatchSettings"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const settings = resolveDispatchSettings(
     database.dispatchSettings.find((entry) => entry.ownerId === workspace.configOwnerId) ?? {

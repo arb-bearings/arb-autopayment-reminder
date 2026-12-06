@@ -1,9 +1,7 @@
 import { DashboardShell } from "@/components/dashboard-shell";
 import { ChannelLabel } from "@/components/channel-label";
-import { filterSharedCompanyRecords, getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
 import { isAdminUser, requireUser } from "@/lib/auth";
-import { getDashboardStats } from "@/lib/reminder-engine";
-import { readDatabase } from "@/lib/storage";
+import { readDashboardOverview } from "@/lib/storage";
 import { formatCurrency, formatDate, formatElapsedDaysTag, getOverdueDays } from "@/lib/utils";
 import type { Route } from "next";
 import Link from "next/link";
@@ -15,21 +13,12 @@ export default async function DashboardOverview({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const [stats, database, params] = await Promise.all([
-    getDashboardStats(user.id),
-    readDatabase(),
+  const [{ stats, dueRecords, reminderLogs }, params] = await Promise.all([
+    readDashboardOverview(user),
     searchParams
   ]);
-  const workspace = getCompanyWorkspaceContextForUser(database, user);
   const isAdmin = isAdminUser(user);
   const today = new Date();
-
-  const dueRecords = filterSharedCompanyRecords(database.dueRecords, workspace.sharedOwnerIds)
-    .sort((left, right) => left.dueDate.localeCompare(right.dueDate))
-    .slice(0, 5);
-  const reminderLogs = filterSharedCompanyRecords(database.reminderLogs, workspace.sharedOwnerIds)
-    .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
-    .slice(0, 6);
 
   return (
     <DashboardShell

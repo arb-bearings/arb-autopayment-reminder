@@ -5,8 +5,7 @@ import { TableSearch } from "@/components/table-search";
 import { isSuperAdminUser } from "@/lib/access-control";
 import { filterSharedCompanyRecords, getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
 import { isAdminUser, requireUser } from "@/lib/auth";
-import { readDatabase } from "@/lib/storage";
-import { ensureStoredMasterWorkbook } from "@/lib/workbook-sync";
+import { readPageDatabase } from "@/lib/storage";
 import { formatDate } from "@/lib/utils";
 
 export default async function MasterDatabasePage({
@@ -15,15 +14,12 @@ export default async function MasterDatabasePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["masterContacts"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const contacts = filterSharedCompanyRecords(database.masterContacts, workspace.sharedOwnerIds);
   const isAdmin = isAdminUser(user);
   const isSuperAdmin = isSuperAdminUser(user);
 
-  if (isAdmin && contacts.length > 0) {
-    await ensureStoredMasterWorkbook(workspace.workspaceId, user.companyName);
-  }
 
   return (
     <DashboardShell

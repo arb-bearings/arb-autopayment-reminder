@@ -1,3 +1,4 @@
+import { claimReminder, finishReminder, markReminderUnknown } from "@/lib/reminder-delivery";
 import { randomUUID } from "node:crypto";
 import nodemailer from "nodemailer";
 import {
@@ -10,7 +11,7 @@ import {
   isE164PhoneNumber,
   resolveDispatchSettings
 } from "@/lib/dispatch-settings";
-import { readDatabase, updateDatabase, updateSingleReminderDispatchResult } from "@/lib/storage";
+import { readDatabase, readDispatchDatabase, updateDatabase, updateSingleReminderDispatchResult } from "@/lib/storage";
 import type {
   CashDiscountPolicy,
   DashboardStats,
@@ -1955,203 +1956,81 @@ async function deliverReminder(
 }
 
 export async function sendPendingReminders(ownerId: string, ruleIds?: string[], logIds?: string[]) {
-  return updateDatabase(async (database) => {
-    const user = database.users.find((entry) => entry.id === ownerId);
-    if (!user) {
-      throw new Error("The current user could not be found.");
-    }
-
-    const workspace = getCompanyWorkspaceContext(database, user.companyName);
-    const settings = database.dispatchSettings.find(
-      (entry) => entry.ownerId === workspace.configOwnerId
-    );
-    if (!settings) {
-      throw new Error("Dispatch settings are missing.");
-    }
-    const resolvedSettings = resolveDispatchSettings(settings);
-
-    const sharedContacts = filterSharedCompanyRecords(database.masterContacts, workspace.sharedOwnerIds);
-
-    // Clean up any lingering invalid pending logs so they never get attempted
-    for (const log of database.reminderLogs) {
-      if (
-        workspace.sharedOwnerIds.has(log.ownerId) &&
-        log.status === "pending" &&
-        (!log.recipient ||
-          log.recipient.toLowerCase().includes("no master contact") ||
-          log.recipient.toLowerCase().includes("missing") ||
-          log.recipient.toLowerCase() === "n/a" ||
-          log.recipient.toLowerCase() === "undefined")
-      ) {
-        log.status = "failed";
-        log.failureReason = "No matching master contact in master database";
-      }
-    }
-
-    const pendingLogs = database.reminderLogs.filter((entry) => {
-      if (!workspace.sharedOwnerIds.has(entry.ownerId)) return false;
-      if (entry.status !== "pending") return false;
-      if (ruleIds && !ruleIds.includes(entry.ruleId)) return false;
-      if (logIds && !logIds.includes(entry.id)) return false;
-
-      const recipient = (entry.recipient || "").trim();
-      if (!recipient) return false;
-      const recLower = recipient.toLowerCase();
-      if (
-        recLower.includes("no master contact") ||
-        recLower.includes("missing") ||
-        recLower === "n/a" ||
-        recLower === "undefined"
-      ) {
-        return false;
-      }
-
-      // Check if this reminder corresponds to a matched master contact
-      const hasMatchedContact = sharedContacts.some((c) => {
-        if (entry.contactId && c.id === entry.contactId) return true;
-        const entryCode = (entry.dealerCode || "").trim().toLowerCase();
-        const entryName = (entry.dealerName || "").trim().toLowerCase();
-        const contactCode = (c.dealerCode || "").trim().toLowerCase();
-        const contactName = (c.companyName || "").trim().toLowerCase();
-        return (
-          (entryCode && contactCode && entryCode === contactCode) ||
-          (entryName && contactName && entryName === contactName)
-        );
-      });
-
-      if (!hasMatchedContact) {
-        return false;
-      }
-
-      // Check channel validity
-      if (entry.channel === "email" && !isValidEmailAddress(recipient)) {
-        return false;
-      }
-      if (
-        (entry.channel === "whatsapp" || entry.channel === "sms") &&
-        recipient.replace(/\D/g, "").length < 10
-      ) {
-        return false;
-      }
-
-      return true;
-    });
-
-    const logs = pendingLogs;
-
-    let batchTransporter: nodemailer.Transporter | undefined = undefined;
-    if (
-      resolvedSettings.emailEnabled &&
-      resolvedSettings.smtpHost &&
-      (resolvedSettings.senderEmail || resolvedSettings.smtpFrom)
-    ) {
-      batchTransporter = nodemailer.createTransport({
-        pool: true,
-        host: resolvedSettings.smtpHost,
-        port: resolvedSettings.smtpPort,
-        secure: resolvedSettings.smtpSecure,
-        maxConnections: 1,
-        maxMessages: 500,
-        rateDelta: 1000,
-        rateLimit: 1,
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 10000,
-        auth: resolvedSettings.smtpUser
-          ? {
-              user: resolvedSettings.smtpUser,
-              pass: resolvedSettings.smtpPass
-            }
-          : undefined
-      });
-    }
-
-    try {
-      let emailIndex = 0;
-      for (const log of logs) {
-        try {
-          if (log.channel === "email" && !resolvedSettings.emailEnabled) {
-            throw new Error("Email dispatches are globally disabled in settings.");
-          }
-          if (log.channel === "whatsapp" && !resolvedSettings.whatsappEnabled) {
-            throw new Error("WhatsApp dispatches are globally disabled in settings.");
-          }
-          if (log.channel === "sms" && !resolvedSettings.smsEnabled) {
-            throw new Error("SMS dispatches are globally disabled in settings.");
-          }
-
-          if (log.channel === "email" && emailIndex > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-          }
-
-          const due = database.dueRecords.find((entry) => entry.id === log.dueId);
-          const allDuesForDealer = due
-            ? filterSharedCompanyRecords(database.dueRecords, workspace.sharedOwnerIds).filter(
-                (entry) => getDuePartyKey(entry) === getDuePartyKey(due)
-              )
-            : [];
-
-          let status: "sent" = "sent";
-          try {
-            status = await deliverReminder(log, resolvedSettings, due, allDuesForDealer, database, batchTransporter);
-          } catch (firstErr: any) {
-            const firstErrStr = firstErr instanceof Error ? firstErr.message : String(firstErr);
-            if (
-              log.channel === "email" &&
-              (firstErrStr.includes("454") || firstErrStr.toLowerCase().includes("too many login attempts"))
-            ) {
-              await new Promise((resolve) => setTimeout(resolve, 5000));
-              status = await deliverReminder(log, resolvedSettings, due, allDuesForDealer, database, batchTransporter);
-            } else {
-              throw firstErr;
-            }
-          }
-
-          log.status = status;
-          log.sentAt = new Date().toISOString();
-          log.failureReason = "";
-          if (log.channel === "email") {
-            emailIndex++;
-          }
-          if (due) {
-            due.lastReminderDate = log.sentAt;
-            due.reminderCount = (due.reminderCount || 0) + 1;
-            due.lastDispatchStatus = status;
-            due.updatedBy = user.id;
-          }
-
-          // Progressively persist confirmed delivery to MongoDB immediately
-          await updateSingleReminderDispatchResult(
-            log.id,
-            { status, sentAt: log.sentAt, failureReason: "" },
-            due ? { dueId: due.id, lastReminderDate: log.sentAt, lastDispatchStatus: status, updatedBy: user.id } : undefined,
-            user.companyCode || user.companyName
-          );
-        } catch (error) {
-          log.status = "failed";
-          log.failureReason =
-            error instanceof Error ? error.message : "Unknown sending error occurred.";
-          const due = database.dueRecords.find((entry) => entry.id === log.dueId);
-          if (due) {
-            due.lastDispatchStatus = "failed";
-            due.updatedBy = user.id;
-          }
-
-          // Progressively persist failed delivery to MongoDB immediately
-          await updateSingleReminderDispatchResult(
-            log.id,
-            { status: "failed", sentAt: "", failureReason: log.failureReason },
-            due ? { dueId: due.id, lastReminderDate: due.lastReminderDate || "", lastDispatchStatus: "failed", updatedBy: user.id } : undefined,
-            user.companyCode || user.companyName
-          );
+  const { database, companyCode } = await readDispatchDatabase(logIds);
+  const user = database.users.find(entry => entry.id === ownerId);
+  if (!user) throw new Error("The current user could not be found.");
+  const workspace = getCompanyWorkspaceContext(database, user.companyName);
+  const settings = database.dispatchSettings.find(entry => entry.ownerId === workspace.configOwnerId);
+  if (!settings) throw new Error("Dispatch settings are missing.");
+  const resolvedSettings = resolveDispatchSettings(settings);
+  const contacts = filterSharedCompanyRecords(database.masterContacts, workspace.sharedOwnerIds);
+  const dues = filterSharedCompanyRecords(database.dueRecords, workspace.sharedOwnerIds);
+  const selected = database.reminderLogs.filter(log => workspace.sharedOwnerIds.has(log.ownerId)
+    && (!ruleIds || ruleIds.includes(log.ruleId)) && (!logIds || logIds.includes(log.id)));
+  const results: ReminderLog[] = [];
+  let transporter: nodemailer.Transporter | undefined;
+  try {
+    for (const log of selected) {
+      if (log.status !== "pending") { results.push(log); continue; }
+      const claim = await claimReminder(log, companyCode);
+      if (!claim.claimed) {
+        if (claim.result.status === "sending" || claim.result.status === "unknown") {
+          throw new Error("A previous attempt has no confirmed result. Check Reminder Status before resending.");
         }
+        log.status = claim.result.status;
+        log.sentAt = claim.result.sentAt;
+        log.failureReason = claim.result.failureReason;
+        results.push(log);
+        continue;
       }
-    } finally {
-      if (batchTransporter) {
-        batchTransporter.close();
+      const due = dues.find(entry => entry.id === log.dueId);
+      try {
+        const recipient = (log.recipient || "").trim();
+        if (!recipient || /no master contact|missing|^n\/a$|^undefined$/i.test(recipient)) {
+          throw new Error("No valid recipient in the matched master contact.");
+        }
+        const matched = contacts.some(contact => contact.id === log.contactId
+          || (log.dealerCode && contact.dealerCode?.trim().toLowerCase() === log.dealerCode.trim().toLowerCase())
+          || (log.dealerName && contact.companyName?.trim().toLowerCase() === log.dealerName.trim().toLowerCase()));
+        if (!matched) throw new Error("No matching master contact in the master database.");
+        if (log.channel === "email" && !resolvedSettings.emailEnabled) throw new Error("Email dispatches are disabled in settings.");
+        if (log.channel === "whatsapp" && !resolvedSettings.whatsappEnabled) throw new Error("WhatsApp dispatches are disabled in settings.");
+        if (log.channel === "sms" && !resolvedSettings.smsEnabled) throw new Error("SMS dispatches are disabled in settings.");
+        if (log.channel !== "email" && recipient.replace(/\D/g, "").length < 10) throw new Error("Recipient phone number is invalid.");
+        if (log.channel === "email" && !transporter) {
+          transporter = nodemailer.createTransport({
+            pool: true, host: resolvedSettings.smtpHost, port: resolvedSettings.smtpPort,
+            secure: resolvedSettings.smtpSecure, maxConnections: 1, maxMessages: 500,
+            rateDelta: 1000, rateLimit: 1, connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 10000,
+            auth: resolvedSettings.smtpUser ? { user: resolvedSettings.smtpUser, pass: resolvedSettings.smtpPass } : undefined
+          });
+        }
+        const related = due ? dues.filter(entry => getDuePartyKey(entry) === getDuePartyKey(due)) : [];
+        await deliverReminder(log, resolvedSettings, due, related, database, transporter);
+        log.status = "sent";
+        log.sentAt = new Date().toISOString();
+        log.failureReason = "";
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "Unknown provider error.";
+        if (/timeout|timed out|ECONNRESET|ETIMEDOUT|socket.*closed|fetch failed/i.test(reason)) {
+          await markReminderUnknown(log.id, reason, companyCode);
+          throw new Error("Provider connection was interrupted; delivery is unconfirmed. Check Reminder Status before resending. " + reason);
+        }
+        log.status = "failed";
+        log.sentAt = "";
+        log.failureReason = reason;
       }
+      // Keep result persistence outside the provider catch: a database error after acceptance
+      // must never turn an accepted message into a failed message that can be sent again.
+      await finishReminder(log, companyCode);
+      await updateSingleReminderDispatchResult(log.id, { status: log.status as "sent" | "failed", sentAt: log.sentAt, failureReason: log.failureReason },
+        due ? { dueId: due.id, lastReminderDate: log.status === "sent" ? log.sentAt : due.lastReminderDate || "", lastDispatchStatus: log.status, updatedBy: user.id } : undefined,
+        companyCode);
+      results.push(log);
+      if (log.status === "failed" && /454|too many login|quota|rate limit|daily.*limit/i.test(log.failureReason)) break;
     }
-
-    return logs;
-  });
+    return results;
+  } finally {
+    transporter?.close();
+  }
 }

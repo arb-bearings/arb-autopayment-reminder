@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import { createDefaultRuleSet } from "@/lib/defaults";
-import { readDatabase, updateDatabase } from "@/lib/storage";
+import { readAuthDatabase, updateAuthDatabase, updateDatabase } from "@/lib/storage";
 import { ACTIVE_COMPANY_COOKIE, SUPPORTED_COMPANIES, normalizeCompanyCode } from "@/lib/company-workspace";
 import type { AuthEvent, User, UserRole } from "@/lib/types";
 
@@ -139,11 +139,13 @@ export async function registerUser(
 export async function createSession(userId: string, metadata?: SessionMetadata, explicitCompanyCode?: string) {
   const companyCode = explicitCompanyCode ? normalizeCompanyCode(explicitCompanyCode) : "ARB";
   const token = randomBytes(32).toString("hex");
-  await updateDatabase((database) => {
-    const user = database.users.find((entry) => entry.id === userId);
+  const database = await readAuthDatabase(companyCode);
+  const user = database.users.find((entry) => entry.id === userId);
+  if (!user) throw new Error("Account was not found.");
+  {
     const createdAt = new Date().toISOString();
 
-    database.sessions.push({
+    const session = {
       token,
       userId,
       ipAddress: metadata?.ipAddress?.trim() || "Unknown",
@@ -151,11 +153,11 @@ export async function createSession(userId: string, metadata?: SessionMetadata, 
       lastSeenAt: createdAt,
       createdAt,
       expiresAt: new Date(Date.now() + sessionDurationMs).toISOString()
-    });
+    };
 
     if (user) {
-      database.authEvents.push(buildAuthEvent(user, token, "login", metadata));
-      database.auditLogs.push({
+      const event = buildAuthEvent(user, token, "login", metadata);
+      const auditLog = {
         id: randomUUID(),
         ownerId: user.id,
         timestamp: createdAt,
@@ -164,11 +166,15 @@ export async function createSession(userId: string, metadata?: SessionMetadata, 
         userEmail: user.email,
         role: user.role,
         action: "Login",
-        status: "success",
+        status: "success" as const,
         details: metadata?.ipAddress?.trim() || "Unknown"
+      };
+      await updateAuthDatabase(companyCode, {
+        $push: { sessions: session, authEvents: event, auditLogs: auditLog },
+        $set: { updatedAt: createdAt }
       });
     }
-  }, companyCode);
+  }
   return token;
 }
 
@@ -212,7 +218,7 @@ export async function destroySession(token: string, metadata?: SessionMetadata, 
 
 export async function authenticateUser(email: string, password: string, explicitCompanyCode?: string) {
   const companyCode = explicitCompanyCode ? normalizeCompanyCode(explicitCompanyCode) : "ARB";
-  const database = await readDatabase(companyCode);
+  const database = await readAuthDatabase(companyCode);
   const user = database.users.find((entry) => entry.email === email.trim().toLowerCase());
 
   if (!user || !verifyPassword(password, user.passwordHash)) {
@@ -222,15 +228,14 @@ export async function authenticateUser(email: string, password: string, explicit
   if (isSuperAdminAccessEmail(user.email) && user.role !== "super_admin") {
     const updatedAt = new Date().toISOString();
 
-    await updateDatabase((currentDatabase) => {
-      const currentUser = currentDatabase.users.find((entry) => entry.id === user.id);
-
-      if (currentUser) {
-        currentUser.role = "super_admin";
-        currentUser.canSendManualReminders = true;
-        currentUser.updatedAt = updatedAt;
+    await updateAuthDatabase(companyCode, {
+      $set: {
+        "users.$[user].role": "super_admin",
+        "users.$[user].canSendManualReminders": true,
+        "users.$[user].updatedAt": updatedAt,
+        updatedAt
       }
-    }, companyCode);
+    }, user.id);
 
     return {
       ...user,
@@ -256,7 +261,7 @@ export async function getCurrentUser() {
     ? normalizeCompanyCode(activeCompanyCookieValue)
     : DEFAULT_COMPANY_CODE;
 
-  const database = await readDatabase(companyCode);
+  const database = await readAuthDatabase(companyCode, token);
   const session = database.sessions.find(
     (entry) => entry.token === token && new Date(entry.expiresAt) > new Date()
   );

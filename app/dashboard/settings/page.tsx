@@ -2,7 +2,7 @@ import Link from "next/link";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { requireAdminUser } from "@/lib/auth";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 import { formatCurrency } from "@/lib/utils";
 
 const sections = [
@@ -23,7 +23,7 @@ export default async function AdminPanelPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireAdminUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["dueRecords","reminderLogs"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const dues = database.dueRecords.filter((entry) => workspace.sharedOwnerIds.has(entry.ownerId));
   const logs = database.reminderLogs.filter((entry) => workspace.sharedOwnerIds.has(entry.ownerId));

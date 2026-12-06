@@ -24,6 +24,7 @@ function getClientPromise() {
   if (!global.__mongoClientPromise__) {
     const promise = new MongoClient(mongoUri, {
       serverSelectionTimeoutMS: 30000,
+      compressors: ["zlib"],
       retryWrites: true,
       retryReads: true
     }).connect();

@@ -2,7 +2,7 @@ import { DashboardShell } from "@/components/dashboard-shell";
 import { ProtectedSubmitButton } from "@/components/protected-submit-button";
 import { requireAdminUser } from "@/lib/auth";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 import type { ReminderRule, ReminderTemplate } from "@/lib/types";
 
 const tokens = [
@@ -69,7 +69,7 @@ export default async function MessageTemplatesPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireAdminUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["reminderRules","templates"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const rules = database.reminderRules
     .filter((entry) => entry.ownerId === workspace.configOwnerId)

@@ -10,7 +10,7 @@ import {
 import { isAdminUser, requireUser } from "@/lib/auth";
 import { canDispatchReminders } from "@/lib/access-control";
 import { resolveDispatchSettings } from "@/lib/dispatch-settings";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 import { formatDate } from "@/lib/utils";
 import Link from "next/link";
 import { ReminderQueueTableDispatch } from "@/components/reminder-queue-table-dispatch";
@@ -23,7 +23,7 @@ export default async function DispatchPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["dispatchSettings","masterContacts","dueRecords","reminderRules","reminderLogs"]), searchParams]);
   const isAdmin = isAdminUser(user);
   const canDispatch = canDispatchReminders(user);
   const workspace = getCompanyWorkspaceContextForUser(database, user);

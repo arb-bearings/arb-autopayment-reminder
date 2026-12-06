@@ -69,6 +69,7 @@ export function DashboardClientShell({
     ...(canUseDues
       ? ([
           { href: "/dashboard/dues", label: "Dues & Dispatch" },
+          { href: "/dashboard/reminder-status" as Route, label: "Reminder Status" },
           { href: "/dashboard/reminder-logs" as unknown as Route, label: "Reminder Logs" }
         ] satisfies Array<{
           href: Route;
@@ -83,20 +84,11 @@ export function DashboardClientShell({
   ];
 
   useEffect(() => {
-    navItems.forEach((item) => {
-      router.prefetch(item.href);
-    });
-    visibleAdminSections.forEach((item) => {
-      router.prefetch(item.href);
-    });
-  }, [isAdmin, router, userRole]);
-
-  useEffect(() => {
     setPendingHref(null);
   }, [pathname]);
 
   function handleNavigate(href: Route) {
-    if (href === pathname || isPending) {
+    if (href === pathname) {
       return;
     }
 

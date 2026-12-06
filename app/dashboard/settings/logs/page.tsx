@@ -2,7 +2,7 @@ import { DashboardShell } from "@/components/dashboard-shell";
 import { TableSearch } from "@/components/table-search";
 import { requireAdminUser } from "@/lib/auth";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 
 function formatDateTime(value: string) {
   if (!value) {
@@ -16,7 +16,7 @@ function formatDateTime(value: string) {
 
 export default async function SystemLogsPage() {
   const user = await requireAdminUser();
-  const database = await readDatabase();
+  const database = await readPageDatabase(["auditLogs"]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const logs = database.auditLogs
     .filter((entry) => workspace.sharedOwnerIds.has(entry.ownerId))

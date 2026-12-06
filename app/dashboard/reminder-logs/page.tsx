@@ -2,11 +2,11 @@ import { DashboardShell } from "@/components/dashboard-shell";
 import { ReminderLogsClient } from "@/components/reminder-logs-client";
 import { filterSharedCompanyRecords, getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
 import { isAdminUser, requireUser } from "@/lib/auth";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 
 export default async function ReminderLogsPage() {
   const user = await requireUser();
-  const database = await readDatabase();
+  const database = await readPageDatabase(["reminderLogs", "dueRecords", "masterContacts"], undefined, true);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const isAdmin = isAdminUser(user);
 

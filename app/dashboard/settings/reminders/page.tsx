@@ -2,7 +2,7 @@ import { DashboardShell } from "@/components/dashboard-shell";
 import { ProtectedSubmitButton } from "@/components/protected-submit-button";
 import { requireAdminUser } from "@/lib/auth";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
-import { readDatabase } from "@/lib/storage";
+import { readPageDatabase } from "@/lib/storage";
 
 export default async function ReminderSettingsPage({
   searchParams
@@ -10,7 +10,7 @@ export default async function ReminderSettingsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireAdminUser();
-  const [database, params] = await Promise.all([readDatabase(), searchParams]);
+  const [database, params] = await Promise.all([readPageDatabase(["cashDiscountPolicies"]), searchParams]);
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const policies = database.cashDiscountPolicies
     .filter((entry) => entry.ownerId === workspace.configOwnerId)

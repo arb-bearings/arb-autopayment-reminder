@@ -182,7 +182,8 @@ const masterFieldCandidates = {
     "manager name",
     "manager",
     "manger name",
-    "manger"
+    "manger",
+    "executive name"
   ],
   salespersonEmail: [
     "salesperson email",
@@ -195,8 +196,13 @@ const masterFieldCandidates = {
     "manger email",
     "manager email",
     "manger mail",
-    "manager mail"
+    "manager mail",
+    "executive mail id",
+    "executive email id",
+    "executive email"
   ],
+  executiveName: ["executive name", "exec name"],
+  executiveEmail: ["executive mail id", "executive email id", "executive email", "exec email"],
   backOfficeEmail: [
     "back office mail id",
     "back office mail ie",
@@ -420,7 +426,13 @@ const salespersonFieldCandidates = {
     "manger mail",
     "manager mail",
     "executive mail id",
-    "executive email id"
+    "executive email id",
+    "executive email",
+    "executive e-mail",
+    "executive e-mail id",
+    "executive mail",
+    "exec email",
+    "exec email id"
   ],
   phoneNumber: ["phone", "phone number", "mobile", "mobile number", "contact number"],
   backOfficeEmail: [
@@ -1288,6 +1300,8 @@ export function mapMasterRows(rows: RawRow[], ownerId: string) {
         salespersonId: toText(pickValue(row, masterFieldCandidates.salespersonId)),
         salespersonName: toText(pickValue(row, masterFieldCandidates.salespersonName)),
         salespersonEmail: toText(pickValue(row, masterFieldCandidates.salespersonEmail)),
+        executiveName: toText(pickValue(row, masterFieldCandidates.executiveName)),
+        executiveEmail: formatEmailList(toText(pickValue(row, masterFieldCandidates.executiveEmail))),
         backOfficeEmail: toText(pickValue(row, masterFieldCandidates.backOfficeEmail)),
         areaManagerCode: toText(pickValue(row, masterFieldCandidates.areaManagerCode)),
         areaManagerName: toText(pickValue(row, masterFieldCandidates.areaManagerName)),

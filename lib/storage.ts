@@ -7,7 +7,9 @@ import { buildEmailBody, buildWhatsappBody, buildSubject, createDefaultRuleSet }
 import { extractDealerCodeAndName, splitDealerCodeAndName } from "@/lib/dealer-utils";
 import { normalizeCompanyName, normalizeCompanyNameStrict } from "@/lib/utils";
 import { ACTIVE_COMPANY_COOKIE, normalizeCompanyCode, type CompanyCode, SUPPORTED_COMPANIES } from "@/lib/company-workspace";
-import type { AppDatabase } from "@/lib/types";
+import type { AppDatabase, DashboardStats, User } from "@/lib/types";
+import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
+import type { UpdateFilter } from "mongodb";
 
 const dbPath = path.join(process.cwd(), "data", "app-db.json");
 const collectionName = process.env.MONGODB_COLLECTION || "app_state";
@@ -180,6 +182,8 @@ function normalizeDatabase(input: Partial<AppDatabase> | null | undefined): AppD
             salespersonId: toStringValue((contact as Record<string, unknown>)?.salespersonId),
             salespersonName: toStringValue((contact as Record<string, unknown>)?.salespersonName),
             salespersonEmail: toStringValue((contact as Record<string, unknown>)?.salespersonEmail),
+            executiveName: toStringValue((contact as Record<string, unknown>)?.executiveName),
+            executiveEmail: toStringValue((contact as Record<string, unknown>)?.executiveEmail),
             backOfficeEmail:
               toStringValue((contact as Record<string, unknown>)?.backOfficeEmail) ||
               (contact?.raw && typeof contact.raw === "object"
@@ -631,7 +635,7 @@ async function resolveActiveCompanyCode(explicitCompanyCode?: string): Promise<C
 async function ensureDatabaseDocument(companyCode: CompanyCode = "ARB") {
   const database = await getMongoDatabase(companyCode);
   const collection = database.collection<StoredDatabaseDocument>(collectionName);
-  const existing = await collection.findOne({ _id: documentId });
+  const existing = await collection.findOne({ _id: documentId }, { projection: { _id: 1 } });
 
   if (existing) {
     return collection;
@@ -736,6 +740,179 @@ function migrateCashDiscountPolicies(db: AppDatabase): AppDatabase {
 const cacheMap = new Map<CompanyCode, { promise: Promise<AppDatabase>; timestamp: number }>();
 const CACHE_TTL_MS = 2000;
 
+export async function readDashboardOverview(user: User) {
+  const companyCode = await resolveActiveCompanyCode(user.companyCode);
+  const accounts = await readPageDatabase([], companyCode);
+  const workspace = getCompanyWorkspaceContextForUser(accounts, user);
+  const owners = [...workspace.sharedOwnerIds];
+  const scoped = (field: string) => ({ $filter: { input: { $ifNull: [`$${field}`, []] }, as: "row", cond: { $in: ["$$row.ownerId", owners] } } });
+  const countLogs = (condition: object) => ({ $size: { $filter: { input: "$reminderLogs", as: "log", cond: condition } } });
+  const sent = { $in: ["$$log.status", ["sent", "simulated"]] };
+  const database = await getMongoDatabase(companyCode);
+  const result = await database.collection(collectionName).aggregate<{
+    stats: Omit<DashboardStats, "totalCompanies">[]; dues: AppDatabase["dueRecords"]; logs: AppDatabase["reminderLogs"];
+  }>([
+    { $match: { _id: documentId } },
+    { $project: { masterContacts: scoped("masterContacts"), dueRecords: scoped("dueRecords"), reminderLogs: scoped("reminderLogs") } },
+    { $facet: {
+      stats: [{ $project: {
+        _id: 0,
+        masterCount: { $size: "$masterContacts" }, dueCount: { $size: "$dueRecords" },
+        pendingReminders: countLogs({ $not: [{ $in: ["$$log.status", ["sent", "simulated", "failed"]] }] }),
+        sentReminders: countLogs(sent), failedDeliveries: countLogs({ $eq: ["$$log.status", "failed"] }),
+        sentByChannel: {
+          email: countLogs({ $and: [sent, { $not: [{ $in: ["$$log.channel", ["whatsapp", "sms"]] }] }] }),
+          whatsapp: countLogs({ $and: [sent, { $eq: ["$$log.channel", "whatsapp"] }] }),
+          sms: countLogs({ $and: [sent, { $eq: ["$$log.channel", "sms"] }] })
+        },
+        totalOutstandingAmount: { $sum: { $map: { input: "$dueRecords", as: "due", in: { $convert: { input: "$$due.amount", to: "double", onError: 0, onNull: 0 } } } } },
+        todayRemindersSent: countLogs({ $and: [sent, { $eq: [
+          { $substrCP: [{ $cond: [{ $in: ["$$log.sentAt", [null, ""]] }, { $ifNull: ["$$log.createdAt", ""] }, { $ifNull: ["$$log.sentAt", "$$log.createdAt"] }] }, 0, 10] },
+          new Date().toISOString().slice(0, 10)
+        ] }] })
+      } }],
+      dues: [{ $unwind: "$dueRecords" }, { $replaceRoot: { newRoot: "$dueRecords" } }, { $sort: { dueDate: 1 } }, { $limit: 5 }, { $project: { raw: 0 } }],
+      logs: [{ $unwind: "$reminderLogs" }, { $replaceRoot: { newRoot: "$reminderLogs" } }, { $sort: { createdAt: -1 } }, { $limit: 6 }, { $project: { content: 0, subject: 0 } }]
+    } }
+  ]).next();
+  if (!result?.stats[0]) throw new Error("Dashboard data was not found.");
+  const stats = result.stats[0];
+  const processed = stats.sentReminders + stats.failedDeliveries;
+  stats.successRate = processed ? Math.round(stats.sentReminders / processed * 100) : 0;
+  stats.failureRate = processed ? Math.round(stats.failedDeliveries / processed * 100) : 0;
+  const preview = normalizeDatabase({ dueRecords: result.dues, reminderLogs: result.logs });
+  return { stats, dueRecords: preview.dueRecords, reminderLogs: preview.reminderLogs };
+}
+
+const pageSnapshots = new WeakSet<AppDatabase>();
+const pageCache = new Map<string, { version: string; data: AppDatabase }>();
+const pageReads = new Map<string, Promise<AppDatabase>>();
+type PageDocument = Partial<AppDatabase> & { _id: string; updatedAt: string; templatesMigratedV4?: boolean };
+const pageFields = new Map<string, { version: string; fields: Set<keyof AppDatabase>; document: PageDocument }>();
+
+async function loadPageFields(companyCode: CompanyCode, fields: (keyof AppDatabase)[], includeMessages: boolean) {
+  const database = await getMongoDatabase(companyCode);
+  const collection = database.collection<StoredDatabaseDocument>(collectionName);
+  const exclusions = {
+    "dueRecords.raw": 0, "dueRecords.createdBy": 0, "dueRecords.updatedBy": 0,
+    "reminderLogs.dedupeKey": 0, "reminderLogs.invoiceIdsInvolved": 0,
+    "reminderLogs.cdReason": 0, "reminderLogs.templateId": 0,
+    ...(!includeMessages ? {
+      "reminderLogs.content": 0, "reminderLogs.subject": 0
+    } : {})
+  };
+  // Bound response sizes and concurrency. Never combine batches from different revisions.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const meta = await collection.aggregate<{ updatedAt: string; templatesMigratedV4?: boolean; counts: Record<string, number> }>([
+      { $match: { _id: documentId } },
+      { $project: { updatedAt: 1, templatesMigratedV4: 1, counts: Object.fromEntries(fields.map(field => [field, { $size: { $ifNull: [`$${field}`, []] } }])) } }
+    ]).next();
+    if (!meta) throw new Error(`Company database was not found for ${companyCode}.`);
+    const jobs = fields.flatMap(field => Array.from({ length: Math.ceil(meta.counts[field] / 100) }, (_, i) => ({ field, offset: i * 100 })));
+    const rows = new Map<keyof AppDatabase, unknown[]>(fields.map(field => [field, []]));
+    let changed = false;
+    const concurrency = 12;
+    for (let offset = 0; offset < jobs.length; offset += concurrency) {
+      const batch = jobs.slice(offset, offset + concurrency);
+      const results = await Promise.all(batch.map(({ field, offset }) => collection.aggregate<StoredDatabaseDocument>([
+        { $match: { _id: documentId, updatedAt: meta.updatedAt } },
+        { $project: { [field]: { $slice: [`$${field}`, offset, 100] } } },
+        { $project: exclusions }
+      ]).next()));
+      results.forEach((result, i) => {
+        if (!result) changed = true;
+        else rows.get(batch[i].field)!.push(...result[batch[i].field]);
+      });
+      if (changed) break;
+    }
+    if (!changed) return { _id: documentId, updatedAt: meta.updatedAt, templatesMigratedV4: meta.templatesMigratedV4, ...Object.fromEntries(rows) } as PageDocument;
+  }
+  throw new Error("Workspace is being updated. Please try again shortly.");
+}
+
+// Page snapshots are read-only: omitted arrays must never be written back to MongoDB.
+// Check the small revision field on every navigation so other processes' writes are visible.
+export async function readPageDatabase(fields: (keyof AppDatabase)[], explicitCompanyCode?: string, includeMessages = false): Promise<AppDatabase> {
+  const companyCode = await resolveActiveCompanyCode(explicitCompanyCode);
+  const selected = new Set<keyof AppDatabase>(["users", ...fields]);
+  if (selected.has("dueRecords")) selected.add("masterContacts");
+  if (selected.has("masterContacts")) selected.add("salespersons");
+  if (selected.has("templates")) selected.add("reminderRules");
+  const scope = `${companyCode}:${includeMessages ? "messages" : "summary"}`;
+  const key = `${scope}:${[...selected].sort().join(",")}`;
+  const pending = pageReads.get(key);
+  if (pending) return pending;
+
+  const promise = (async () => {
+    const database = await getMongoDatabase(companyCode);
+    const collection = database.collection<StoredDatabaseDocument>(collectionName);
+    const revision = await collection.findOne({ _id: documentId }, { projection: { updatedAt: 1 } });
+    if (!revision) throw new Error(`Company database was not found for ${companyCode}.`);
+    const cached = pageCache.get(key);
+    if (revision.updatedAt && cached?.version === revision.updatedAt) return cached.data;
+    let available = pageFields.get(scope);
+    const other = pageFields.get(`${companyCode}:${includeMessages ? "summary" : "messages"}`);
+    if (other?.version === revision.updatedAt) {
+      const shared = [...other.fields].filter(field => field !== "reminderLogs");
+      const sharedDocument = Object.fromEntries(shared.map(field => [field, other.document[field]]));
+      const current = available?.version === revision.updatedAt ? available : undefined;
+      available = {
+        version: other.version,
+        fields: new Set([...shared, ...(current?.fields ?? [])]),
+        document: { _id: documentId, updatedAt: other.version, templatesMigratedV4: other.document.templatesMigratedV4, ...sharedDocument, ...current?.document }
+      };
+    }
+    let reusable = revision.updatedAt && available?.version === revision.updatedAt ? available : undefined;
+    let missing = [...selected].filter(field => !reusable?.fields.has(field));
+    let fetched = missing.length ? await loadPageFields(companyCode, missing, includeMessages) : null;
+    // A write between revision and data reads must not merge two database versions.
+    if (fetched && reusable && fetched.updatedAt !== reusable.version) {
+      pageFields.delete(scope);
+      reusable = undefined;
+      missing = [...selected];
+      fetched = await loadPageFields(companyCode, missing, includeMessages);
+    }
+    const document = fetched ? { ...reusable?.document, ...fetched } : reusable?.document;
+    if (!document) throw new Error(`Company database was not found for ${companyCode}.`);
+    pageFields.set(scope, { version: document.updatedAt, fields: new Set([...(reusable?.fields ?? []), ...missing]), document });
+    let data = migrateCashDiscountPolicies(normalizeDatabase(document));
+    if (selected.has("templates") && !(document as StoredDatabaseDocument & { templatesMigratedV4?: boolean }).templatesMigratedV4) {
+      data = migrateTemplates(data);
+    }
+    pageSnapshots.add(data);
+    pageCache.set(key, { version: document.updatedAt, data });
+    return data;
+  })();
+  pageReads.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (pageReads.get(key) === promise) pageReads.delete(key);
+  }
+}
+
+// Authentication must not download invoices, contacts or reminder history.
+export async function readAuthDatabase(companyCode: string, token?: string) {
+  const database = await getMongoDatabase(companyCode);
+  const document = await database.collection<StoredDatabaseDocument>(collectionName).findOne(
+    { _id: documentId },
+    { projection: { users: 1, ...(token ? { sessions: { $elemMatch: { token } } } : {}) } }
+  );
+  const normalized = normalizeDatabase({ users: document?.users, sessions: document?.sessions });
+  return { users: normalized.users, sessions: normalized.sessions };
+}
+
+export async function updateAuthDatabase(companyCode: string, update: UpdateFilter<StoredDatabaseDocument>, userId?: string) {
+  const database = await getMongoDatabase(companyCode);
+  const result = await database.collection<StoredDatabaseDocument>(collectionName).updateOne(
+    { _id: documentId },
+    update,
+    userId ? { arrayFilters: [{ "user.id": userId }] } : {}
+  );
+  if (!result.matchedCount) throw new Error("Company database was not found.");
+  cacheMap.delete(normalizeCompanyCode(companyCode));
+}
+
 export async function readDatabase(explicitCompanyCode?: string): Promise<AppDatabase> {
   const companyCode = await resolveActiveCompanyCode(explicitCompanyCode);
   const now = Date.now();
@@ -789,6 +966,7 @@ export async function readDatabase(explicitCompanyCode?: string): Promise<AppDat
 }
 
 export async function writeDatabase(database: AppDatabase, explicitCompanyCode?: string) {
+  if (pageSnapshots.has(database)) throw new Error("A partial page snapshot cannot be saved as the full database.");
   const companyCode = await resolveActiveCompanyCode(explicitCompanyCode);
   const collection = await ensureDatabaseDocument(companyCode);
   const normalized = normalizeDatabase(database);
@@ -819,51 +997,45 @@ export async function updateDatabase<T>(
   return result;
 }
 
+export async function readDispatchDatabase(logIds?: string[]) {
+  const companyCode = await resolveActiveCompanyCode();
+  const database = structuredClone(await readPageDatabase([
+    "dueRecords", "masterContacts", "dispatchSettings", "cashDiscountPolicies", "reminderRules", "templates"
+  ], companyCode));
+  const mongo = await getMongoDatabase(companyCode);
+  const document = await mongo.collection<StoredDatabaseDocument>(collectionName).aggregate<StoredDatabaseDocument>([
+    { $match: { _id: documentId } },
+    { $project: { reminderLogs: { $filter: { input: "$reminderLogs", as: "log", cond: logIds
+      ? { $in: ["$$log.id", logIds] } : { $eq: ["$$log.status", "pending"] } } } } }
+  ]).next();
+  database.reminderLogs = normalizeDatabase({ reminderLogs: document?.reminderLogs }).reminderLogs;
+  return { database, companyCode };
+}
+
 export async function updateSingleReminderDispatchResult(
   logId: string,
   updates: { status: "sent" | "failed"; sentAt?: string; failureReason?: string },
   dueUpdates?: { dueId: string; lastReminderDate: string; lastDispatchStatus: "sent" | "failed"; updatedBy?: string },
   explicitCompanyCode?: string
 ) {
-  try {
-    const companyCode = await resolveActiveCompanyCode(explicitCompanyCode);
-    const collection = await ensureDatabaseDocument(companyCode);
-    const nowIso = new Date().toISOString();
-
-    const updateOps: Promise<any>[] = [
-      collection.updateOne(
-        { _id: documentId, "reminderLogs.id": logId } as any,
-        {
-          $set: {
-            "reminderLogs.$.status": updates.status,
-            "reminderLogs.$.sentAt": updates.sentAt || "",
-            "reminderLogs.$.failureReason": updates.failureReason || "",
-            updatedAt: nowIso
-          }
-        }
-      )
-    ];
-
-    if (dueUpdates?.dueId) {
-      updateOps.push(
-        collection.updateOne(
-          { _id: documentId, "dueRecords.id": dueUpdates.dueId } as any,
-          {
-            $set: {
-              "dueRecords.$.lastReminderDate": dueUpdates.lastReminderDate,
-              "dueRecords.$.lastDispatchStatus": dueUpdates.lastDispatchStatus,
-              "dueRecords.$.updatedBy": dueUpdates.updatedBy || "",
-              updatedAt: nowIso
-            },
-            $inc: { "dueRecords.$.reminderCount": 1 }
-          }
-        )
-      );
-    }
-
-    await Promise.all(updateOps);
-    cacheMap.delete(companyCode);
-  } catch (err) {
-    console.error(`[storage] Failed to persist single reminder dispatch result (${logId}):`, err);
+  const companyCode = await resolveActiveCompanyCode(explicitCompanyCode);
+  const mongo = await getMongoDatabase(companyCode);
+  const set: Record<string, string> = {
+    "reminderLogs.$[log].status": updates.status,
+    "reminderLogs.$[log].sentAt": updates.sentAt || "",
+    "reminderLogs.$[log].failureReason": updates.failureReason || "",
+    updatedAt: new Date().toISOString()
+  };
+  if (dueUpdates) {
+    set["dueRecords.$[due].lastReminderDate"] = dueUpdates.lastReminderDate;
+    set["dueRecords.$[due].lastDispatchStatus"] = dueUpdates.lastDispatchStatus;
+    set["dueRecords.$[due].updatedBy"] = dueUpdates.updatedBy || "";
   }
+  const result = await mongo.collection<StoredDatabaseDocument>(collectionName).updateOne(
+    { _id: documentId, "reminderLogs.id": logId },
+    { $set: set, ...(dueUpdates && updates.status === "sent" ? { $inc: { "dueRecords.$[due].reminderCount": 1 } } : {}) },
+    { arrayFilters: [{ "log.id": logId }, ...(dueUpdates ? [{ "due.id": dueUpdates.dueId }] : [])] }
+  );
+  cacheMap.delete(companyCode);
+  if (!result.matchedCount) throw new Error("Reminder result could not be saved to the queue. Check Reminder Status.");
 }
