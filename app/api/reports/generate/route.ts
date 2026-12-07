@@ -27,7 +27,7 @@ export async function POST(request: Request) {
     const logs = filterSharedCompanyRecords(database.reminderLogs, workspace.sharedOwnerIds);
     const todaySentLogs = logs.filter((entry) => (entry.sentAt || entry.scheduledFor || entry.createdAt || "").slice(0, 10) === day && entry.status === "sent");
     const salespersonResults = await sendSalespersonSummaries(user, todaySentLogs);
-    const salespersonCount = salespersonResults.filter((r) => !r.skipped).length;
+    const salespersonCount = salespersonResults.filter((r) => r.sent).length;
 
     await recordAuditLog(
       user,
@@ -36,14 +36,14 @@ export async function POST(request: Request) {
       `Generated report for ${result.report.date}; admin recipients: ${result.recipientCount}; salesperson summaries: ${salespersonCount}.`
     );
 
-    const spMsg = salespersonCount > 0 ? ` and ${salespersonCount} salesperson report${salespersonCount === 1 ? "" : "s"}` : "";
+    const spDetails = salespersonResults.map((entry) =>
+      `${entry.name}: ${entry.generated ? "generated" : "not generated"}, ${entry.sent ? "sent" : "not sent"}${entry.reason ? ` (${entry.reason})` : ""}`
+    ).join("; ") || "No managers configured.";
 
     return NextResponse.redirect(
       new URL(
         `/dashboard/settings/reports?message=${encodeURIComponent(
-          result.skipped && salespersonCount === 0
-            ? `Report generated for ${result.report.date}. Add report recipients in Email Configuration to send it by email.`
-            : `Report sent to ${result.recipientCount} admin recipient${result.recipientCount === 1 ? "" : "s"}${spMsg}.`
+            `Daily activity report: ${result.generated ? "generated" : "not generated"}, ${result.sent ? `sent to ${result.recipientCount} recipients` : "not sent"}${result.error ? ` (${result.error})` : ""}. Manager reports: ${salespersonCount}/${salespersonResults.length} sent. ${spDetails}`
         )}`,
         request.url
       ),

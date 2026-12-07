@@ -604,15 +604,31 @@ export async function buildDailyActivityReport(user: ReportUser, reportDate = ne
 export async function sendDailyActivityReport(user: ReportUser, reportDate = new Date()) {
   const report = await buildDailyActivityReport(user, reportDate);
   const recipients = report.settings.reportRecipients.filter(Boolean);
-  const result = await sendReportEmail(
-    report.settings,
-    recipients,
-    `Daily Activity Report - ${report.date}`,
-    report.text,
-    report.html
-  );
-
-  return { ...result, report };
+  try {
+    const result = await sendReportEmail(
+      report.settings,
+      recipients,
+      `Daily Activity Report - ${report.date}`,
+      report.text,
+      report.html
+    );
+    return {
+      ...result,
+      generated: true,
+      sent: !result.skipped,
+      ...(result.skipped ? { error: "No daily activity report recipients are configured." } : {}),
+      report
+    };
+  } catch (error) {
+    return {
+      skipped: false,
+      recipientCount: 0,
+      generated: true,
+      sent: false,
+      error: error instanceof Error ? error.message : "Unknown daily activity report delivery error.",
+      report
+    };
+  }
 }
 
 export function buildSalespersonSummaryText(
@@ -869,7 +885,16 @@ export function buildSalespersonSummaryHtml(
   `;
 }
 
-export async function sendSalespersonSummaries(user: ReportUser, sentLogs: ReminderLog[]) {
+export type ManagerReportResult = {
+  name: string;
+  email: string;
+  generated: boolean;
+  sent: boolean;
+  status: "sent" | "not_generated" | "failed";
+  reason?: string;
+};
+
+export async function sendSalespersonSummaries(user: ReportUser, sentLogs: ReminderLog[]): Promise<ManagerReportResult[]> {
   const database = await readDatabase();
   const workspace = getCompanyWorkspaceContextForUser(database, user);
   const settings = getSettings(database, user);
@@ -903,7 +928,6 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
   // 1. From database.salespersons
   for (const sp of configuredSalespersons) {
     const email = sp.email.trim();
-    if (!email) continue;
     const spKey = sp.id || sp.employeeId || sp.name;
     const normalizedDealerCodes = (sp.dealerCodes || []).map((code) => code.trim().toLowerCase());
 
@@ -955,15 +979,16 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
     }
   }
 
-  const results: Array<{ email: string; skipped: boolean; recipientCount: number }> = [];
+  const results: ManagerReportResult[] = [];
 
   for (const [spKey, spData] of salespersonMap.entries()) {
+    let reportGenerated = false;
     try {
       const { name, email, phone, records } = spData;
 
       // If salesperson has no assigned dues, skip
       if (records.length === 0) {
-        results.push({ email, skipped: true, recipientCount: 0 });
+        results.push({ name, email, generated: false, sent: false, status: "not_generated", reason: "No assigned outstanding invoices." });
         continue;
       }
 
@@ -978,6 +1003,12 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
         salespersonLogs,
         database.reminderRules
       );
+      reportGenerated = true;
+
+      if (!email || !email.includes("@")) {
+        results.push({ name, email, generated: true, sent: false, status: "failed", reason: "Manager email address is missing or invalid." });
+        continue;
+      }
 
       const filename = `reminder-summary-${name.toLowerCase().replace(/[^a-z0-9]/g, "-")}.pdf`;
       const attachments = [
@@ -1131,7 +1162,14 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
         attachments,
         ccList
       );
-      results.push({ email, ...result });
+      results.push({
+        name,
+        email,
+        generated: true,
+        sent: !result.skipped,
+        status: result.skipped ? "failed" : "sent",
+        ...(result.skipped ? { reason: "Report email was skipped because no recipient was available." } : {})
+      });
 
       // Check if salesperson has phone number to send WhatsApp notification
       if (phone && phone.trim()) {
@@ -1155,7 +1193,14 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
       }
     } catch (err) {
       console.error(`Failed to send salesperson summary to ${spData.email} (${spData.name}):`, err);
-      results.push({ email: spData.email, skipped: true, recipientCount: 0 });
+      results.push({
+        name: spData.name,
+        email: spData.email,
+        generated: reportGenerated,
+        sent: false,
+        status: "failed",
+        reason: err instanceof Error ? err.message : "Unknown report generation or delivery error."
+      });
     }
   }
 

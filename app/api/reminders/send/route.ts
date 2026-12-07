@@ -93,30 +93,36 @@ export async function POST(request: NextRequest) {
     }
 
     // Safely generate and send salesperson/manager summaries and owner activity report
-    let activeSalespersonCount = 0;
-    let ownerReportCount = 0;
+    const managerReports = await sendSalespersonSummaries(user, logs).catch((err) => {
+      console.error("Manager report dispatch failed:", err);
+      return [{ name: "Manager reports", email: "", generated: false, sent: false, status: "failed" as const, reason: err instanceof Error ? err.message : "Unexpected report error." }];
+    });
+    let activityReport: { generated: boolean; sent: boolean; reason?: string };
     try {
-      if (logs.length > 0) {
-        const salespersonSummaries = await sendSalespersonSummaries(user, logs);
-        activeSalespersonCount = salespersonSummaries.filter((s) => !s.skipped).length;
-        const ownerReport = await sendDailyActivityReport(user);
-        ownerReportCount = ownerReport.recipientCount;
-      }
-    } catch (reportError) {
-      console.error("Warning: Summary report dispatch failed after reminders were delivered:", reportError);
+      const result = await sendDailyActivityReport(user);
+      activityReport = { generated: result.generated, sent: result.sent, ...(result.error ? { reason: result.error } : {}) };
+    } catch (err) {
+      console.error("Daily activity report dispatch failed:", err);
+      activityReport = { generated: false, sent: false, reason: err instanceof Error ? err.message : "Unexpected report error." };
     }
+    const managerSentCount = managerReports.filter((entry) => entry.sent).length;
+    const managerGeneratedCount = managerReports.filter((entry) => entry.generated).length;
+    const managerDetails = managerReports.map((entry) =>
+      `${entry.name}: ${entry.generated ? "generated" : "not generated"}, ${entry.sent ? "sent" : "not sent"}${entry.reason ? ` (${entry.reason})` : ""}`
+    ).join("; ") || "No managers configured.";
+    const reportMessage = `Daily activity report: ${activityReport.generated ? "generated" : "not generated"}, ${activityReport.sent ? "sent" : "not sent"}${activityReport.reason ? ` (${activityReport.reason})` : ""}. Manager reports: ${managerSentCount}/${managerReports.length} sent; ${managerGeneratedCount}/${managerReports.length} generated. ${managerDetails}`;
 
     await recordAuditLog(
       user,
       "Reminder Dispatch",
       "success",
-      `Processed ${logs.length} reminders for matched contacts, sent ${activeSalespersonCount} salesperson summaries, and sent owner report to ${ownerReportCount} recipients.`
+      `Processed ${logs.length} reminders. ${reportMessage}`
     );
 
     return makeResponse(
       request,
       `/dashboard/dues?message=${encodeURIComponent(
-        `Sent ${logs.length} reminder${logs.length === 1 ? "" : "s"} for matched contacts${skippedNote}, sent ${activeSalespersonCount} manager summary report${activeSalespersonCount === 1 ? "" : "s"}, and sent owner summary to ${ownerReportCount} recipient${ownerReportCount === 1 ? "" : "s"}.`
+        `Sent ${logs.length} reminder${logs.length === 1 ? "" : "s"} for matched contacts${skippedNote}. ${reportMessage}`
       )}`,
       logs.length
     );

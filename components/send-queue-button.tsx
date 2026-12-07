@@ -61,6 +61,7 @@ export function SendQueueButton({
 
     let totalSent = 0;
     let totalFailed = 0;
+    let reportSummary = "";
     const allErrors: string[] = [];
     let hadFatalError = false;
 
@@ -90,11 +91,21 @@ export function SendQueueButton({
             sent: number;
             failed: number;
             errors: string[];
+            managerReports?: Array<{ name: string; generated: boolean; sent: boolean; reason?: string }>;
+            activityReport?: { generated: boolean; sent: boolean; reason?: string };
           };
           totalSent += data.sent;
           totalFailed += data.failed;
           if (data.errors?.length) {
             allErrors.push(...data.errors);
+          }
+          if (isLastBatch && data.activityReport) {
+            const activity = data.activityReport;
+            const managerReports = data.managerReports || [];
+            const managerDetails = managerReports.map((entry) =>
+              `${entry.name}: ${entry.generated ? "generated" : "not generated"}, ${entry.sent ? "sent" : "not sent"}${entry.reason ? ` (${entry.reason})` : ""}`
+            ).join("; ") || "No managers configured.";
+            reportSummary = ` Daily activity report: ${activity.generated ? "generated" : "not generated"}, ${activity.sent ? "sent" : "not sent"}${activity.reason ? ` (${activity.reason})` : ""}. Manager reports: ${managerReports.filter((entry) => entry.sent).length}/${managerReports.length} sent; ${managerReports.filter((entry) => entry.generated).length}/${managerReports.length} generated. ${managerDetails}`;
           }
         } else {
           // API error — try to read message
@@ -143,7 +154,7 @@ export function SendQueueButton({
         const msg = encodeURIComponent(
           `Sent ${totalSent} reminder${totalSent === 1 ? "" : "s"}${
             totalFailed > 0 ? `, ${totalFailed} failed` : ""
-          }.`
+          }.${reportSummary}`
         );
         window.location.href = `/dashboard/reminder-status?message=${msg}`;
       }, 2000);

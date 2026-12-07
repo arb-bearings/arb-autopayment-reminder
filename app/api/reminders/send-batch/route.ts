@@ -56,16 +56,23 @@ export async function POST(request: NextRequest) {
       .map((l) => l.failureReason);
 
     // Send reports only on the final batch
-    if (sendReports && logs.length > 0) {
+    let managerReports = [] as Awaited<ReturnType<typeof sendSalespersonSummaries>>;
+    let activityReport: { generated: boolean; sent: boolean; reason?: string } | null = null;
+    if (sendReports) {
+      managerReports = await sendSalespersonSummaries(user, logs).catch((reportError) => {
+        console.error("Manager report dispatch failed after batch:", reportError);
+        return [{ name: "Manager reports", email: "", generated: false, sent: false, status: "failed" as const, reason: reportError instanceof Error ? reportError.message : "Unexpected report error." }];
+      });
       try {
-        await sendSalespersonSummaries(user, logs);
-        await sendDailyActivityReport(user);
+        const result = await sendDailyActivityReport(user);
+        activityReport = { generated: result.generated, sent: result.sent, ...(result.error ? { reason: result.error } : {}) };
       } catch (reportError) {
-        console.error("Warning: Summary report dispatch failed after batch:", reportError);
+        console.error("Daily activity report dispatch failed after batch:", reportError);
+        activityReport = { generated: false, sent: false, reason: reportError instanceof Error ? reportError.message : "Unexpected report error." };
       }
     }
 
-    return NextResponse.json({ sent, failed, errors }, { status: 200 });
+    return NextResponse.json({ sent, failed, errors, ...(sendReports ? { managerReports, activityReport } : {}) }, { status: 200 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Batch send failed.";
     try {

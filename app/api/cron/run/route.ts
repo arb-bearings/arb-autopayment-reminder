@@ -14,7 +14,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  const summary: Array<{ company: string; email: string; generated: number; processed: number; report: string }> = [];
+  const summary: Array<{
+    company: string;
+    email: string;
+    generated: number;
+    processed: number;
+    report: { generated: boolean; sent: boolean; reason?: string } | null;
+    managerReports: Awaited<ReturnType<typeof sendSalespersonSummaries>>;
+  }> = [];
 
   for (const company of SUPPORTED_COMPANIES) {
     try {
@@ -45,20 +52,19 @@ export async function POST(request: Request) {
         const sentDuringGeneration = generated.filter((entry) => entry.status === "sent");
         const totalDispatched = [...sentDuringGeneration, ...sentLogs];
 
-        if (totalDispatched.length > 0) {
-          try {
-            await sendSalespersonSummaries(user, totalDispatched);
-          } catch (err) {
-            console.error(`Cron: failed to send salesperson summaries for ${user.email} (${company.label}):`, err);
-          }
-        }
+        const managerReports = totalDispatched.length > 0
+          ? await sendSalespersonSummaries(user, totalDispatched).catch((err) => {
+              console.error(`Cron: failed to send salesperson summaries for ${user.email} (${company.label}):`, err);
+              return [{ name: "Manager reports", email: "", generated: false, sent: false, status: "failed" as const, reason: err instanceof Error ? err.message : "Unexpected report error." }];
+            })
+          : [];
 
         const settings = database.dispatchSettings.find((entry) => entry.ownerId === workspace.configOwnerId);
-        let report = "skipped";
+        let report: { generated: boolean; sent: boolean; reason?: string } | null = null;
 
         if (settings?.reportFrequency && settings.reportFrequency !== "manual") {
-          await sendDailyActivityReport(user);
-          report = settings.reportFrequency;
+          const result = await sendDailyActivityReport(user);
+          report = { generated: result.generated, sent: result.sent, ...(result.error ? { reason: result.error } : {}) };
         }
 
         summary.push({
@@ -66,7 +72,8 @@ export async function POST(request: Request) {
           email: user.email,
           generated: generated.length,
           processed,
-          report
+          report,
+          managerReports
         });
       }
     } catch (err) {
