@@ -1063,19 +1063,10 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
       // Resolve Area Manager email(s) to CC on manager summary
       const areaManagerEmails = (() => {
         const set = new Set<string>();
-
-        // 1. From the salesperson object
-        if (spData.areaManagerEmail?.trim()) {
-          set.add(spData.areaManagerEmail.trim().toLowerCase());
-        }
-        const spRecord = configuredSalespersons.find(
-          (sp) => sp.id === spData.id || (sp.employeeId && sp.employeeId === spData.employeeId)
-        );
-        if (spRecord?.areaManagerEmail?.trim()) {
-          set.add(spRecord.areaManagerEmail.trim().toLowerCase());
-        }
-
-        // 2. From all contacts matching the assigned dealers of this salesperson/manager
+        // The master contact workbook is the source of truth for area-manager CCs.
+        // Only contacts for dealers in this report qualify; a blank Excel field means
+        // there is no area manager to CC. Do not use the synced salesperson profile,
+        // since it can retain an old or unrelated area-manager assignment.
         const assignedDealerCodes = new Set(
           records.map((d) => (d.dealerCode || d.customerCode || "").trim().toLowerCase()).filter(Boolean)
         );
@@ -1083,29 +1074,17 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
 
         for (const c of contacts) {
           const contactDealer = (c.dealerCode || c.customerCode || "").trim().toLowerCase();
-          const matchesDealer = contactDealer && assignedDealerCodes.has(contactDealer);
-          const matchesSpId = Boolean(c.salespersonId && (c.salespersonId === spData.id || c.salespersonId === spData.employeeId));
-          const matchesSpName = Boolean(c.salespersonName && c.salespersonName.trim().toLowerCase() === spData.name.trim().toLowerCase());
+          if (!contactDealer || !assignedDealerCodes.has(contactDealer)) {
+            continue;
+          }
 
-          if (matchesDealer || matchesSpId || matchesSpName) {
-            const rawAmEmail = c.raw && typeof c.raw === "object"
-              ? (c.raw["area manager mail id"] ||
-                 c.raw["area manager email id"] ||
-                 c.raw["area manager email"] ||
-                 c.raw["area manager mail"] ||
-                 c.raw["area manager mailid"] ||
-                 c.raw["areamanager mail id"] ||
-                 c.raw["areamanager email id"] ||
-                 c.raw["areamanager email"] ||
-                 c.raw["areamanager mail"] ||
-                 c.raw["area mgr mail id"] ||
-                 c.raw["area mgr email"] ||
-                 "")
-              : "";
-            const amEmail = (c.areaManagerEmail?.trim() || rawAmEmail.trim()).toLowerCase();
-            if (amEmail && amEmail.includes("@") && amEmail !== email.toLowerCase()) {
-              set.add(amEmail);
-            }
+          const amEmail = (c.areaManagerEmail || "").trim().toLowerCase();
+          if (amEmail && amEmail.includes("@") && amEmail !== email.toLowerCase()) {
+            amEmail
+              .split(/[,;]/)
+              .map((address) => address.trim())
+              .filter((address) => address.includes("@") && address !== email.toLowerCase())
+              .forEach((address) => set.add(address));
           }
         }
 
