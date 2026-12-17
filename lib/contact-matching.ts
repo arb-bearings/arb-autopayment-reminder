@@ -36,9 +36,8 @@ export function findMatchingMasterContact(due: DueMatchInput, contacts: MasterCo
       return normalizeText(extractedContact.dealerCode) === dealerCode;
     });
 
-    if (codeMatch) {
-      return codeMatch;
-    }
+    // An explicit dealer code must never fall back to a different dealer by name.
+    return codeMatch || null;
   }
 
   if (due.matchedContactId) {

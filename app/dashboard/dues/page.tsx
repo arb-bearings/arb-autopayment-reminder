@@ -112,7 +112,6 @@ export default async function DuesPage({
               <span>Import mode</span>
               <select name="mode" defaultValue="replace">
                 <option value="replace">Replace existing dues records</option>
-                <option value="append">Append to existing dues records</option>
               </select>
             </label>
 

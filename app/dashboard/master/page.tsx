@@ -62,7 +62,6 @@ export default async function MasterDatabasePage({
                 <span>Import mode</span>
                 <select name="mode" defaultValue="replace">
                   <option value="replace">Replace existing master records</option>
-                  <option value="append">Append to existing master records</option>
                 </select>
               </label>
 

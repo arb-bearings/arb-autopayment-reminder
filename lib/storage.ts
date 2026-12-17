@@ -9,6 +9,8 @@ import { normalizeCompanyName, normalizeCompanyNameStrict } from "@/lib/utils";
 import { ACTIVE_COMPANY_COOKIE, normalizeCompanyCode, type CompanyCode, SUPPORTED_COMPANIES } from "@/lib/company-workspace";
 import type { AppDatabase, DashboardStats, User } from "@/lib/types";
 import { getCompanyWorkspaceContextForUser } from "@/lib/company-workspace";
+import { rebuildMasterAssignments } from "@/lib/master-assignments";
+import { getCompanyWorkspaceContext } from "@/lib/company-workspace";
 import type { UpdateFilter } from "mongodb";
 
 const dbPath = path.join(process.cwd(), "data", "app-db.json");
@@ -569,39 +571,10 @@ function normalizeDatabase(input: Partial<AppDatabase> | null | undefined): AppD
     }
   }
 
-  // Auto-heal salesperson assignments on dueRecords & masterContacts
-  if (db.salespersons.length > 0) {
-    const spMap = new Map<string, typeof db.salespersons[0]>();
-    for (const sp of db.salespersons) {
-      for (const code of sp.dealerCodes) {
-        const c = code.toLowerCase().trim();
-        if (c) spMap.set(c, sp);
-      }
-    }
-    for (const c of db.masterContacts) {
-      if (c.dealerCode) {
-        const sp = spMap.get(c.dealerCode.toLowerCase().trim());
-        if (sp) {
-          if (!c.salespersonName || c.salespersonId !== sp.id) {
-            c.salespersonId = sp.id;
-            c.salespersonName = sp.name;
-            c.salespersonEmail = sp.email;
-          }
-        }
-      }
-    }
-    for (const due of db.dueRecords) {
-      if (due.dealerCode) {
-        const sp = spMap.get(due.dealerCode.toLowerCase().trim());
-        if (sp) {
-          if (!due.salespersonName || due.salespersonName === "Unassigned" || due.salespersonId !== sp.id) {
-            due.salespersonId = sp.id;
-            due.salespersonName = sp.name;
-            due.salespersonEmail = sp.email;
-          }
-        }
-      }
-    }
+  // Derive routing from the current imported master on every read.
+  for (const company of input?.masterContacts ? SUPPORTED_COMPANIES : []) {
+    const workspace = getCompanyWorkspaceContext(db, company.code);
+    rebuildMasterAssignments(db, workspace.sharedOwnerIds, workspace.configOwnerId);
   }
 
   return ensureAllRulesExist(db);

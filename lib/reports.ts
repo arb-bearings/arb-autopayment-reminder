@@ -929,15 +929,7 @@ export async function sendSalespersonSummaries(user: ReportUser, sentLogs: Remin
   for (const sp of configuredSalespersons) {
     const email = sp.email.trim();
     const spKey = sp.id || sp.employeeId || sp.name;
-    const normalizedDealerCodes = (sp.dealerCodes || []).map((code) => code.trim().toLowerCase());
-
-    const assignedDues = dues.filter((due) => {
-      const dueDealerCode = (due.dealerCode || due.customerCode || "").trim().toLowerCase();
-      const matchCode = dueDealerCode ? normalizedDealerCodes.includes(dueDealerCode) : false;
-      const matchId = Boolean(due.salespersonId && due.salespersonId === sp.id);
-      const matchName = Boolean(due.salespersonName && due.salespersonName.trim().toLowerCase() === sp.name.trim().toLowerCase());
-      return matchCode || matchId || matchName;
-    });
+    const assignedDues = dues.filter((due) => due.salespersonId === sp.id);
 
     salespersonMap.set(spKey, {
       id: sp.id,

@@ -3,7 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { canUploadDueDatabase, requireOperationPassword } from "@/lib/access-control";
 import { recordAuditLog } from "@/lib/audit";
 import { getCompanyWorkspaceId } from "@/lib/company-workspace";
-import { parseWorkbook, readStoredWorkbookRows, writeStoredWorkbookRows } from "@/lib/excel";
+import { parseWorkbook, mapDueRows, writeStoredWorkbookRows } from "@/lib/excel";
 import { syncStoredDueWorkbook } from "@/lib/workbook-sync";
 
 export async function POST(request: Request) {
@@ -11,7 +11,6 @@ export async function POST(request: Request) {
   const workspaceId = getCompanyWorkspaceId(user.companyName);
   const formData = await request.formData();
   const file = formData.get("file");
-  const mode = String(formData.get("mode") || "replace");
   const operationPassword = String(formData.get("operationPassword") || "");
 
   if (!canUploadDueDatabase(user)) {
@@ -33,18 +32,10 @@ export async function POST(request: Request) {
     await requireOperationPassword(user, "due_upload", operationPassword);
     const buffer = Buffer.from(await file.arrayBuffer());
     const rows = parseWorkbook(buffer, "due");
-    const existingRows =
-      mode === "append"
-        ? await readStoredWorkbookRows(workspaceId, "due")
-            .then((result) => result.rows)
-            .catch(() => [])
-        : [];
+    const mapped = mapDueRows(rows, workspaceId, []);
+    if (!mapped.length) throw new Error("The uploaded sheet has no valid records. The existing data was kept.");
 
-    await writeStoredWorkbookRows(
-      workspaceId,
-      "due",
-      mode === "append" ? [...existingRows, ...rows] : rows
-    );
+    await writeStoredWorkbookRows(workspaceId, "due", rows);
 
     const result = await syncStoredDueWorkbook(workspaceId, user.companyName);
     await recordAuditLog(user, "Database Upload", "success", `Due upload saved ${result.recordCount} rows.`);
